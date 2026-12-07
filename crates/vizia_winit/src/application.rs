@@ -824,18 +824,7 @@ impl ApplicationHandler<UserEvent> for Application {
                 self.cx.emit_window_event(window.entity, WindowEvent::MouseLeave);
             }
             winit::event::WindowEvent::MouseWheel { device_id: _, delta, phase: _ } => {
-                let out_event = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(x, y) => {
-                        WindowEvent::MouseScroll(x, y)
-                    }
-                    winit::event::MouseScrollDelta::PixelDelta(pos) => {
-                        WindowEvent::MouseScroll(
-                            pos.x as f32 / 20.0,
-                            pos.y as f32 / 20.0, // this number calibrated for wayland
-                        )
-                    }
-                };
-
+                let out_event = scroll_event(delta);
                 self.cx.emit_window_event(window.entity, out_event);
             }
             winit::event::WindowEvent::MouseInput { device_id: _, state, button } => {
@@ -1525,4 +1514,34 @@ fn dwm_refresh_rate() -> Option<f64> {
         info.rateRefresh
     };
     (rate.uiDenominator != 0).then(|| rate.uiNumerator as f64 / rate.uiDenominator as f64)
+}
+
+/// A wheel's lines stay lines; a precise device's pixels stay pixels (physical, as winit gives them),
+/// so the app can move content with the fingers 1:1.
+fn scroll_event(delta: winit::event::MouseScrollDelta) -> WindowEvent {
+    match delta {
+        winit::event::MouseScrollDelta::LineDelta(x, y) => WindowEvent::MouseScroll(x, y),
+        winit::event::MouseScrollDelta::PixelDelta(pos) => {
+            WindowEvent::MouseScrollPixels(pos.x as f32, pos.y as f32)
+        }
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+    use winit::dpi::PhysicalPosition;
+    use winit::event::MouseScrollDelta;
+
+    #[test]
+    fn wheel_lines_stay_lines_and_trackpad_pixels_stay_pixels() {
+        match scroll_event(MouseScrollDelta::LineDelta(0.5, -1.0)) {
+            WindowEvent::MouseScroll(x, y) => assert_eq!((x, y), (0.5, -1.0)),
+            e => panic!("a wheel gives lines: {e:?}"),
+        }
+        match scroll_event(MouseScrollDelta::PixelDelta(PhysicalPosition::new(-3.0, 37.5))) {
+            WindowEvent::MouseScrollPixels(x, y) => assert_eq!((x, y), (-3.0, 37.5)),
+            e => panic!("a trackpad gives pixels, not lines: {e:?}"),
+        }
+    }
 }

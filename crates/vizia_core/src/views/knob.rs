@@ -195,9 +195,16 @@ impl<T: Res<f32> + 'static> View for Knob<T> {
                 }
             }
 
-            WindowEvent::MouseScroll(_, y) => {
-                if *y != 0.0 {
-                    let delta_normal = -*y * self.wheel_scalar;
+            WindowEvent::MouseScroll(_, y) | WindowEvent::MouseScrollPixels(_, y) => {
+                // A knob has no content to follow the fingers: pixels count as the lines they
+                // stood for before (one line per `SCROLL_SENSITIVITY` pixels).
+                let y = if matches!(window_event, WindowEvent::MouseScrollPixels(..)) {
+                    *y / super::scrollview::SCROLL_SENSITIVITY
+                } else {
+                    *y
+                };
+                if y != 0.0 {
+                    let delta_normal = -y * self.wheel_scalar;
 
                     let new_normal = self.continuous_normal - delta_normal;
 
