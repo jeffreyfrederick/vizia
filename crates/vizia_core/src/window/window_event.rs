@@ -63,8 +63,12 @@ pub enum WindowEvent {
     },
     /// Emitted when the mouse cursor is moved
     MouseMove(f32, f32),
-    /// Emitted when the mouse scroll wheel is scrolled.
+    /// Emitted when the mouse scroll wheel is scrolled, in lines (one wheel notch is one line).
     MouseScroll(f32, f32),
+    /// Emitted when a precise device (a trackpad) scrolls, in physical pixels: the same space as
+    /// [`WindowEvent::MouseMove`], so content moved by this delta follows the fingers 1:1.
+    /// Sent instead of [`WindowEvent::MouseScroll`], never with it.
+    MouseScrollPixels(f32, f32),
     /// Emitted when the mouse cursor enters the bounding box of an entity.
     MouseOver,
     /// Emitted when the mouse cursor leaves the bounding box of an entity.
