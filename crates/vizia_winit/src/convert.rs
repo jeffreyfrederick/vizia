@@ -141,6 +141,7 @@ pub fn winit_key_code_to_code(virtual_key_code: KeyCode) -> ViziaCode {
         Semicolon => ViziaCode::Semicolon,
         Slash => ViziaCode::Slash,
         Tab => ViziaCode::Tab,
+        ContextMenu => ViziaCode::ContextMenu,
         _ => ViziaCode::NonConvert,
     }
 }
@@ -598,5 +599,15 @@ pub fn winit_key_to_key(virtual_key_code: NamedKey) -> Option<ViziaKey> {
         F34 => None,
         F35 => None,
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_menu_key_keeps_its_physical_code() {
+        assert_eq!(winit_key_code_to_code(KeyCode::ContextMenu), ViziaCode::ContextMenu);
     }
 }
