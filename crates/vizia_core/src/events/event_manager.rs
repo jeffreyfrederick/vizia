@@ -340,9 +340,10 @@ fn internal_state_updates(cx: &mut Context, window_event: &WindowEvent, meta: &m
                 );
             }
 
-            // track double/triple -click
-            let new_click_time = Instant::now();
-            let click_duration = new_click_time - cx.click_time;
+            // track double/triple -click, by when the clicks happened rather than when they are
+            // handled, so a busy frame between two quick clicks doesn't split them
+            let new_click_time = meta.time;
+            let click_duration = new_click_time.saturating_duration_since(cx.click_time);
             let new_click_pos = (cx.mouse.cursor_x, cx.mouse.cursor_y);
             let double_click_interval = cx.environment().double_click_interval;
             if click_duration <= double_click_interval

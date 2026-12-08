@@ -88,6 +88,8 @@
 pub mod event_manager;
 pub use event_manager::EventManager;
 
+#[cfg(test)]
+mod double_click_tests;
 mod event;
 pub(crate) use event::TimedEvent;
 pub use event::{Event, EventMeta, Propagation, TimedEventHandle};
