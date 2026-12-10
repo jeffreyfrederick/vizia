@@ -37,6 +37,7 @@ use skia_safe::{
 };
 
 use vizia_core::prelude::*;
+use vizia_core::window::CursorImageCache;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorGrabMode, CursorIcon, CustomCursor, WindowAttributes, WindowLevel};
 use winit::{dpi::*, window::WindowId};
@@ -378,6 +379,11 @@ type WindowCallback = Option<Box<dyn Fn(&mut EventContext)>>;
 #[cfg(target_os = "macos")]
 pub(crate) static REDRAW_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A window was given a `CursorImage` it hasn't built yet. Building a platform cursor needs
+/// the event loop, so `Application::build_cursor_images` builds it after the event pass.
+pub(crate) static CURSOR_IMAGE_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub struct Window {
     pub window: Option<Arc<winit::window::Window>>,
     pub on_close: WindowCallback,
@@ -387,11 +393,32 @@ pub struct Window {
     /// macOS: the cursor last set, so a repeat of it is skipped (see `SetCursor`).
     #[cfg(target_os = "macos")]
     pub(crate) last_cursor: Option<vizia_core::prelude::CursorIcon>,
+    /// macOS: the cursor image last set, so a repeat of it is skipped (see `SetCursorImage`).
+    #[cfg(target_os = "macos")]
+    pub(crate) last_image: Option<CursorImage>,
+    /// The platform cursors built from the app's `CursorImage`s.
+    pub(crate) cursor_images: CursorImageCache<CustomCursor>,
+    /// An image set before its platform cursor was built (see `CURSOR_IMAGE_PENDING`).
+    pub(crate) pending_image: Option<CursorImage>,
 }
 
 impl Window {
     fn window(&self) -> &winit::window::Window {
         self.window.as_ref().unwrap()
+    }
+
+    /// Builds the platform cursor for the image set last, if it wasn't built yet, and shows it.
+    pub(crate) fn build_pending_image(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(image) = self.pending_image.take() else { return };
+        let Some(window) = self.window.clone() else { return };
+        let cursor = self.cursor_images.get_or_build(&image, |image| {
+            let (x, y) = image.hotspot();
+            let source = CustomCursor::from_rgba(image.rgba(), image.width(), image.height(), x, y)
+                .expect("checked by CursorImage::from_rgba");
+            event_loop.create_custom_cursor(source)
+        });
+        window.set_cursor(cursor.clone());
+        window.set_cursor_visible(true);
     }
 
     pub fn new(cx: &mut Context, content: impl 'static + Fn(&mut Context)) -> Handle<Self> {
@@ -403,6 +430,10 @@ impl Window {
             custom_cursors: Default::default(),
             #[cfg(target_os = "macos")]
             last_cursor: None,
+            #[cfg(target_os = "macos")]
+            last_image: None,
+            cursor_images: Default::default(),
+            pending_image: None,
         }
         .build(cx, |cx| {
             cx.windows.insert(
@@ -432,6 +463,10 @@ impl Window {
             custom_cursors: Default::default(),
             #[cfg(target_os = "macos")]
             last_cursor: None,
+            #[cfg(target_os = "macos")]
+            last_image: None,
+            cursor_images: Default::default(),
+            pending_image: None,
         }
         .build(cx, |cx| {
             let parent_window = cx.parent_window();
@@ -510,7 +545,10 @@ impl View for Window {
                         return;
                     }
                     self.last_cursor = Some(*cursor);
+                    self.last_image = None;
                 }
+                // A cursor set now replaces an image not built yet.
+                self.pending_image = None;
                 let Some(icon) = cursor_icon_to_cursor_icon(*cursor) else {
                     self.window().set_cursor_visible(false);
                     return;
@@ -523,6 +561,25 @@ impl View for Window {
                 }
 
                 self.window().set_cursor_visible(true);
+            }
+
+            WindowEvent::SetCursorImage(image) => {
+                #[cfg(target_os = "macos")]
+                {
+                    if self.last_image.as_ref() == Some(image) {
+                        return;
+                    }
+                    self.last_image = Some(image.clone());
+                    self.last_cursor = None;
+                }
+                if let Some(cursor) = self.cursor_images.get(image) {
+                    self.pending_image = None;
+                    self.window().set_cursor(cursor.clone());
+                    self.window().set_cursor_visible(true);
+                } else {
+                    self.pending_image = Some(image.clone());
+                    CURSOR_IMAGE_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
             }
 
             WindowEvent::SetTitle(title) => {

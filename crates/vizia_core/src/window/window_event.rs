@@ -99,6 +99,9 @@ pub enum WindowEvent {
     ThemeChanged(ThemeMode),
     /// Sets the mouse cursor icon.
     SetCursor(CursorIcon),
+    /// Sets the mouse cursor to an image the app drew (see [`CursorImage`]). It stays until
+    /// the next `SetCursor` or `SetCursorImage`. Backends without custom cursors ignore it.
+    SetCursorImage(super::CursorImage),
     /// Grabs the mouse cursor, preventing it from leaving the window.
     GrabCursor(bool),
     /// Sets the (x,y) position of the mouse cursor in window coordinates.

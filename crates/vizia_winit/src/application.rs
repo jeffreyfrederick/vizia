@@ -445,6 +445,19 @@ impl Application {
         self
     }
 
+    /// Builds the platform cursors for the `CursorImage`s set in the last event pass (it
+    /// needs the event loop, which a window's event handler doesn't have).
+    fn build_cursor_images(&mut self, event_loop: &ActiveEventLoop) {
+        if !crate::window::CURSOR_IMAGE_PENDING.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let entities: Vec<Entity> = self.windows.values().map(|w| w.entity).collect();
+        for entity in entities {
+            self.cx
+                .mutate_window(entity, |_, win: &mut Window| win.build_pending_image(event_loop));
+        }
+    }
+
     /// Returns a `ContextProxy` which can be used to send events from another thread.
     pub fn get_proxy(&self) -> ContextProxy {
         self.cx.0.get_proxy()
@@ -519,6 +532,10 @@ impl ApplicationHandler<UserEvent> for Application {
                 custom_cursors: custom_cursors.clone(),
                 #[cfg(target_os = "macos")]
                 last_cursor: None,
+                #[cfg(target_os = "macos")]
+                last_image: None,
+                cursor_images: Default::default(),
+                pending_image: None,
             });
 
             self.cx.0.windows.insert(
@@ -901,6 +918,7 @@ impl ApplicationHandler<UserEvent> for Application {
         Runtime::drain_pending_work();
 
         self.event_manager.flush_events(self.cx.context(), |_| {});
+        self.build_cursor_images(event_loop);
         self.apply_user_scale_factor();
         let events_done = Instant::now();
         self.cx.record_frame_phase(FramePhase::Events, events_done - start);
