@@ -3,6 +3,9 @@
 
 pub mod application;
 mod convert;
+mod press_time;
+#[cfg(test)]
+mod press_time_tests;
 #[cfg(target_os = "macos")]
 mod vblank;
 pub mod window;

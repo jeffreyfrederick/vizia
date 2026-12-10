@@ -90,11 +90,15 @@ pub use event_manager::EventManager;
 
 #[cfg(test)]
 mod double_click_tests;
+mod event;
+mod event_clock;
+#[cfg(test)]
+mod event_clock_tests;
 #[cfg(test)]
 mod relayout_move_tests;
-mod event;
 pub(crate) use event::TimedEvent;
 pub use event::{Event, EventMeta, Propagation, TimedEventHandle};
+pub use event_clock::EventClock;
 
 mod event_handler;
 pub(crate) use event_handler::ViewHandler;

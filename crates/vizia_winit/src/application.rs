@@ -118,6 +118,8 @@ pub struct Application {
     accesskit_adapter: Option<accesskit_winit::Adapter>,
     #[cfg(feature = "accesskit")]
     adapter_initialized: bool,
+    /// When presses happened, by the OS's own time where winit doesn't pass it on.
+    press_times: crate::press_time::PressTimes,
 }
 
 pub struct WinitEventProxy(EventLoopProxy<UserEvent>);
@@ -198,6 +200,7 @@ impl Application {
             accesskit_adapter: None,
             #[cfg(feature = "accesskit")]
             adapter_initialized: false,
+            press_times: Default::default(),
         }
     }
 
@@ -518,6 +521,7 @@ impl ApplicationHandler<UserEvent> for Application {
             let main_window: Arc<winit::window::Window> = self
                 .create_window(event_loop, Entity::root(), &self.window_description.clone(), None)
                 .expect("failed to create initial window");
+            self.press_times.attach(&main_window);
             let custom_cursors = Arc::new(load_default_cursors(event_loop));
             self.cx.add_main_window(
                 Entity::root(),
@@ -828,6 +832,7 @@ impl ApplicationHandler<UserEvent> for Application {
                 self.cx.emit_window_event(window.entity, out_event);
             }
             winit::event::WindowEvent::MouseInput { device_id: _, state, button } => {
+                let winit_button = button;
                 let button = match button {
                     winit::event::MouseButton::Left => MouseButton::Left,
                     winit::event::MouseButton::Right => MouseButton::Right,
@@ -837,12 +842,22 @@ impl ApplicationHandler<UserEvent> for Application {
                     winit::event::MouseButton::Forward => MouseButton::Forward,
                 };
 
-                let event = match state {
-                    winit::event::ElementState::Pressed => WindowEvent::MouseDown(button),
-                    winit::event::ElementState::Released => WindowEvent::MouseUp(button),
-                };
-
-                self.cx.emit_window_event(window.entity, event);
+                match state {
+                    winit::event::ElementState::Pressed => {
+                        // Stamped with when it happened, so a slow frame between two quick
+                        // presses doesn't split a double-click.
+                        let pressed =
+                            self.press_times.pressed(window_id, winit_button, Instant::now());
+                        self.cx.emit_window_event_at(
+                            window.entity,
+                            WindowEvent::MouseDown(button),
+                            pressed,
+                        );
+                    }
+                    winit::event::ElementState::Released => {
+                        self.cx.emit_window_event(window.entity, WindowEvent::MouseUp(button));
+                    }
+                }
             }
 
             winit::event::WindowEvent::ScaleFactorChanged {
@@ -900,6 +915,7 @@ impl ApplicationHandler<UserEvent> for Application {
             event_loop.exit();
             return;
         }
+        self.press_times.tick();
 
         event_loop.set_control_flow(self.control_flow);
 

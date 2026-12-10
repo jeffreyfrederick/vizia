@@ -284,6 +284,24 @@ impl BackendContext {
         );
     }
 
+    /// Like [`emit_window_event`](Self::emit_window_event), for an event that happened at `time`
+    /// (for example a press stamped with the OS's own event time through an [`EventClock`](crate::events::EventClock)),
+    /// rather than when the event loop received it.
+    pub fn emit_window_event_at<M: Send + Any>(
+        &mut self,
+        window_entity: Entity,
+        message: M,
+        time: web_time::Instant,
+    ) {
+        self.0.event_queue.push_back(
+            Event::new(message)
+                .target(window_entity)
+                .origin(window_entity)
+                .propagate(Propagation::Up)
+                .time(time),
+        );
+    }
+
     pub fn needs_refresh(&mut self, window_entity: Entity) {
         self.0.cache.invalidate_path(window_entity);
         self.0.style.system_flags = SystemFlags::all();
