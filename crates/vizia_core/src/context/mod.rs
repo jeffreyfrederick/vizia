@@ -945,6 +945,10 @@ impl Context {
 
 pub(crate) enum InternalEvent {
     Redraw,
+    /// Find the view under the pointer again, after a relayout. Sent through the event proxy, so it
+    /// can be handled after newer window events: it becomes a pointer move to where the pointer is
+    /// when it is handled, not where it was when it was sent.
+    RelayoutMove,
     LoadImage { path: String, image: Mutex<Option<skia_safe::Image>>, policy: ImageRetentionPolicy },
 }
 

@@ -51,10 +51,12 @@ impl EventManager {
 
             // Loop over the events in the event queue.
             'events: for event in self.event_queue.iter_mut() {
-                let keyboard_lock_root = keyboard_event_lock_root(cx, event);
+                // The move after a relayout: to where the pointer is now.
+                let mut relayout_move = false;
 
                 // Handle internal events.
                 event.take(|internal_event, _| match internal_event {
+                    InternalEvent::RelayoutMove => relayout_move = true,
                     InternalEvent::Redraw => cx.needs_redraw(Entity::root()),
                     InternalEvent::LoadImage { path, image, policy } => {
                         if let Some(image) = image.lock().unwrap().take() {
@@ -62,6 +64,16 @@ impl EventManager {
                         }
                     }
                 });
+
+                if relayout_move {
+                    *event =
+                        Event::new(WindowEvent::MouseMove(cx.mouse.cursor_x, cx.mouse.cursor_y))
+                            .target(Entity::root())
+                            .origin(Entity::root())
+                            .propagate(Propagation::Up);
+                }
+
+                let keyboard_lock_root = keyboard_event_lock_root(cx, event);
 
                 // Send events to any global listeners.
                 let mut global_listeners = vec![];

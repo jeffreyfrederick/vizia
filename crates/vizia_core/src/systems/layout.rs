@@ -1,6 +1,7 @@
 use morphorm::Node;
 use vizia_storage::LayoutTreeIterator;
 
+use crate::context::InternalEvent;
 use crate::layout::node::SubLayout;
 use crate::prelude::*;
 
@@ -125,13 +126,15 @@ pub(crate) fn layout_system(cx: &mut Context) {
         // A relayout, retransform, or reclip, can cause the element under the cursor to change. So we push a mouse move event here to force
         // a new event cycle and the hover system to trigger.
         // However, skip this during capture to avoid sending stale coordinates that interfere with drag operations.
+        // The move takes the pointer's position when it is handled: the window system's newer
+        // moves and presses can be handled before it, and a move to the old position would land
+        // between a press and its release (the release then happens elsewhere).
         if let Some(proxy) = &cx.event_proxy {
             if cx.captured.is_null() {
-                let event =
-                    Event::new(WindowEvent::MouseMove(cx.mouse.cursor_x, cx.mouse.cursor_y))
-                        .target(Entity::root())
-                        .origin(Entity::root())
-                        .propagate(Propagation::Up);
+                let event = Event::new(InternalEvent::RelayoutMove)
+                    .target(Entity::root())
+                    .origin(Entity::root())
+                    .propagate(Propagation::Up);
 
                 proxy.send(event).expect("Failed to send event");
             }
