@@ -147,6 +147,22 @@ impl PressTimes {
         None
     }
 
+    /// Lets go of everything made on the OS's connection. Called when the event loop is exiting,
+    /// while winit's connection is still open: `Presses` holds a second handle on winit's Wayland
+    /// display, and dropping it destroys our proxies on that display. Once winit's event loop is
+    /// dropped the display is disconnected, and destroying them then is a use after free (a
+    /// SIGSEGV in `wl_proxy_destroy` at exit). Presses are stamped with the time received after.
+    pub fn detach(&mut self) {
+        #[cfg(all(
+            feature = "wayland",
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ))]
+        {
+            self.wayland = None;
+        }
+    }
+
     /// Called once per pass of the event loop: reads what the OS sent our side meanwhile, so
     /// nothing piles up between presses.
     pub fn tick(&mut self) {

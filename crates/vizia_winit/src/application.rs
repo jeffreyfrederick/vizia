@@ -1168,7 +1168,12 @@ impl ApplicationHandler<UserEvent> for Application {
         self.cx.emit_scheduled_events();
     }
 
-    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {}
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // `run_app` drops winit's event loop, and with it its Wayland display, before this
+        // Application is dropped. What we made on that display must go first, while it is open.
+        self.press_times.detach();
+        self.wayland_drops.detach();
+    }
 }
 
 impl WindowModifiers for Application {

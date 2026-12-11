@@ -206,6 +206,21 @@ impl WaylandDrops {
         }
     }
 
+    /// Lets go of everything made on winit's Wayland connection. Called when the event loop is
+    /// exiting, while the connection is still open: after winit's event loop is dropped the
+    /// display is disconnected, and destroying our proxies then is a use after free (see
+    /// `PressTimes::detach`).
+    pub fn detach(&mut self) {
+        #[cfg(all(
+            feature = "wayland",
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ))]
+        {
+            self.inner = None;
+        }
+    }
+
     /// What happened to drags since the last call (once per pass of the event loop).
     pub fn tick(&mut self) -> Vec<DropEvent> {
         #[cfg(all(
