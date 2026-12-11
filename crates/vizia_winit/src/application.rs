@@ -120,6 +120,8 @@ pub struct Application {
     adapter_initialized: bool,
     /// When presses happened, by the OS's own time where winit doesn't pass it on.
     press_times: crate::press_time::PressTimes,
+    /// Files dropped on a window under Wayland, where winit has no drag and drop.
+    wayland_drops: crate::wayland_drop::WaylandDrops,
     /// The application id every window gets (Wayland `app_id`, X11 `WM_CLASS`): see
     /// [`Application::app_id`].
     app_id: Option<String>,
@@ -204,6 +206,7 @@ impl Application {
             #[cfg(feature = "accesskit")]
             adapter_initialized: false,
             press_times: Default::default(),
+            wayland_drops: Default::default(),
             app_id: None,
         }
     }
@@ -367,6 +370,33 @@ impl Application {
     ///
     /// Every window keeps its logical size, so its physical size changes by the ratio of the new
     /// factor to the old one (a maximized or fullscreen window keeps its physical size instead).
+    /// Hands the app what drags of files did over its windows under Wayland, as the same events
+    /// winit's drops give elsewhere, plus the pointer's place during the drag.
+    fn emit_wayland_drops(&mut self) {
+        for event in self.wayland_drops.tick() {
+            use crate::wayland_drop::DropEvent;
+            let id = match &event {
+                DropEvent::Hovered { window, .. }
+                | DropEvent::Moved { window, .. }
+                | DropEvent::Cancelled { window }
+                | DropEvent::Dropped { window, .. } => WindowId::from(*window),
+            };
+            let Some(window) = self.windows.get(&id) else { continue };
+            let entity = window.entity;
+            let scale = window.window().scale_factor();
+            let out = match event {
+                DropEvent::Hovered { path, .. } => WindowEvent::FileHover(path),
+                // Logical px from the surface, physical like winit's `CursorMoved`.
+                DropEvent::Moved { x, y, .. } => {
+                    WindowEvent::MouseMove((x * scale) as f32, (y * scale) as f32)
+                }
+                DropEvent::Cancelled { .. } => WindowEvent::FileHoverCancelled,
+                DropEvent::Dropped { path, .. } => WindowEvent::Drop(DropData::File(path)),
+            };
+            self.cx.emit_window_event(entity, out);
+        }
+    }
+
     fn apply_user_scale_factor(&mut self) {
         let Some(factor) = self
             .cx
@@ -538,6 +568,10 @@ impl ApplicationHandler<UserEvent> for Application {
                 .create_window(event_loop, Entity::root(), &self.window_description.clone(), None)
                 .expect("failed to create initial window");
             self.press_times.attach(&main_window);
+            let waker = self.event_loop_proxy.clone();
+            self.wayland_drops.attach(&main_window, move || {
+                let _ = waker.send_event(UserEvent::Event(Event::new(())));
+            });
             let custom_cursors = Arc::new(load_default_cursors(event_loop));
             self.cx.add_main_window(
                 Entity::root(),
@@ -932,6 +966,7 @@ impl ApplicationHandler<UserEvent> for Application {
             return;
         }
         self.press_times.tick();
+        self.emit_wayland_drops();
 
         event_loop.set_control_flow(self.control_flow);
 
