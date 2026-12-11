@@ -120,6 +120,9 @@ pub struct Application {
     adapter_initialized: bool,
     /// When presses happened, by the OS's own time where winit doesn't pass it on.
     press_times: crate::press_time::PressTimes,
+    /// The application id every window gets (Wayland `app_id`, X11 `WM_CLASS`): see
+    /// [`Application::app_id`].
+    app_id: Option<String>,
 }
 
 pub struct WinitEventProxy(EventLoopProxy<UserEvent>);
@@ -201,6 +204,7 @@ impl Application {
             #[cfg(feature = "accesskit")]
             adapter_initialized: false,
             press_times: Default::default(),
+            app_id: None,
         }
     }
 
@@ -212,8 +216,10 @@ impl Application {
         #[allow(unused_variables)] owner: Option<Arc<winit::window::Window>>,
     ) -> Result<Arc<winit::window::Window>, Box<dyn Error>> {
         #[allow(unused_mut)]
-        let mut window_attributes =
-            apply_window_description(window_description, self.window_description.user_scale_factor);
+        let mut window_attributes = crate::app_id::with_app_id(
+            apply_window_description(window_description, self.window_description.user_scale_factor),
+            self.app_id.as_deref(),
+        );
 
         let window_state = WinState::new(
             event_loop,
@@ -344,6 +350,16 @@ impl Application {
     /// The context has a single scale factor, so this applies to every window of the application.
     pub fn user_scale_factor(mut self, factor: f64) -> Self {
         self.window_description.user_scale_factor = factor;
+        self
+    }
+
+    /// The application's id on Linux and the BSDs, for every window it opens: the Wayland
+    /// `app_id` and the X11 `WM_CLASS`, by which the desktop matches the windows with the app's
+    /// `.desktop` file (its name without the extension, such as `com.example.App`) for the
+    /// taskbar, the dock and window rules. Other platforms ignore it. Unset, Wayland windows have
+    /// no `app_id` and X11 windows the executable's name.
+    pub fn app_id(mut self, id: impl Into<String>) -> Self {
+        self.app_id = Some(id.into());
         self
     }
 

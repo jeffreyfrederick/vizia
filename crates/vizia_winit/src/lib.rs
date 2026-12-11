@@ -2,6 +2,9 @@
 #![allow(mismatched_lifetime_syntaxes)]
 
 pub mod application;
+mod app_id;
+#[cfg(test)]
+mod app_id_tests;
 mod convert;
 mod press_time;
 #[cfg(test)]
