@@ -1,6 +1,10 @@
 #![allow(clippy::uninlined_format_args)]
 #![allow(mismatched_lifetime_syntaxes)]
 
+#[cfg(feature = "accesskit")]
+mod access_state;
+#[cfg(all(test, feature = "accesskit"))]
+mod access_state_tests;
 pub mod application;
 mod app_id;
 #[cfg(test)]

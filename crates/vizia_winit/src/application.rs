@@ -117,7 +117,7 @@ pub struct Application {
     #[cfg(feature = "accesskit")]
     accesskit_adapter: Option<accesskit_winit::Adapter>,
     #[cfg(feature = "accesskit")]
-    adapter_initialized: bool,
+    access_state: crate::access_state::AccessState,
     /// When presses happened, by the OS's own time where winit doesn't pass it on.
     press_times: crate::press_time::PressTimes,
     /// Files dropped on a window under Wayland, where winit has no drag and drop.
@@ -204,7 +204,7 @@ impl Application {
             #[cfg(feature = "accesskit")]
             accesskit_adapter: None,
             #[cfg(feature = "accesskit")]
-            adapter_initialized: false,
+            access_state: Default::default(),
             press_times: Default::default(),
             wayland_drops: Default::default(),
             app_id: None,
@@ -531,7 +531,7 @@ impl ApplicationHandler<UserEvent> for Application {
                         let tree_update = self.cx.init_accessibility_tree();
                         if let Some(adapter) = &mut self.accesskit_adapter {
                             adapter.update_if_active(|| {
-                                self.adapter_initialized = true;
+                                self.access_state.initial_tree_sent();
                                 tree_update
                             });
                         }
@@ -555,7 +555,11 @@ impl ApplicationHandler<UserEvent> for Application {
                             );
                         }
                     }
-                    accesskit_winit::WindowEvent::AccessibilityDeactivated => todo!(),
+                    // The screen reader was turned off: keep running, send no more updates
+                    // until it asks for the tree again (this was a `todo!()` that panicked).
+                    accesskit_winit::WindowEvent::AccessibilityDeactivated => {
+                        self.access_state.deactivated();
+                    }
                 }
             }
         }
@@ -1016,7 +1020,7 @@ impl ApplicationHandler<UserEvent> for Application {
         {
             self.cx.process_tree_updates();
 
-            if self.adapter_initialized {
+            if self.access_state.sends_updates() {
                 for update in self.cx.0.tree_updates.iter_mut() {
                     self.accesskit_adapter
                         .as_mut()
