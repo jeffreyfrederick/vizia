@@ -3,7 +3,9 @@
 
 use std::path::PathBuf;
 
-use crate::wayland_drop::{parse_uri_list, DragTrack, DropEvent};
+#[cfg(unix)]
+use crate::wayland_drop::parse_uri_list;
+use crate::wayland_drop::{DragTrack, DropEvent};
 
 const W: u64 = 7;
 
@@ -12,12 +14,14 @@ fn paths(list: &[&str]) -> Vec<PathBuf> {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_uri_list_gives_the_local_files_in_order() {
     let list = b"file:///music/a%20song.mid\r\n# a comment\r\nfile://localhost/music/b.mid\r\n";
     assert_eq!(parse_uri_list(list), paths(&["/music/a song.mid", "/music/b.mid"]));
 }
 
 #[test]
+#[cfg(unix)]
 fn a_uri_list_skips_what_is_not_a_local_file() {
     // Other hosts and schemes can't be opened as files; an empty line or a lone LF is no file.
     let list = b"https://example.com/a.mid\nfile://elsewhere/c.mid\n\nfile:///d.mid";
@@ -26,6 +30,7 @@ fn a_uri_list_skips_what_is_not_a_local_file() {
 }
 
 #[test]
+#[cfg(unix)]
 fn percent_escapes_decode_to_bytes_not_characters() {
     // UTF-8 "é" is two escaped bytes; a stray "%" stays as it is.
     assert_eq!(parse_uri_list(b"file:///tmp/caf%C3%A9%2.mid"), paths(&["/tmp/café%2.mid"]));

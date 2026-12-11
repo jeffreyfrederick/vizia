@@ -25,7 +25,11 @@
     allow(dead_code)
 )]
 
+// A URI's path is bytes, made a path as they are: only Unix has `OsStrExt` (and only Linux and
+// the BSDs have Wayland, so the parser is left out where it can't be used).
+#[cfg(unix)]
 use std::ffi::OsStr;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
@@ -44,6 +48,7 @@ pub(crate) enum DropEvent {
 
 /// The local files of a `text/uri-list` (RFC 2483): `file:` URIs with no host or `localhost`,
 /// percent escapes decoded to bytes. Comments, other schemes and other hosts are left out.
+#[cfg(unix)]
 pub(crate) fn parse_uri_list(list: &[u8]) -> Vec<PathBuf> {
     list.split(|&b| b == b'\n')
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
@@ -56,6 +61,7 @@ pub(crate) fn parse_uri_list(list: &[u8]) -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(unix)]
 fn percent_decode(s: &[u8]) -> Vec<u8> {
     fn hex(b: u8) -> Option<u8> {
         (b as char).to_digit(16).map(|d| d as u8)
