@@ -1,8 +1,23 @@
 #![allow(clippy::uninlined_format_args)]
 #![allow(mismatched_lifetime_syntaxes)]
 
+#[cfg(feature = "accesskit")]
+mod access_state;
+#[cfg(all(test, feature = "accesskit"))]
+mod access_state_tests;
 pub mod application;
+mod app_id;
+#[cfg(test)]
+mod app_id_tests;
 mod convert;
+mod press_time;
+#[cfg(test)]
+mod press_time_tests;
+mod wayland_drop;
+#[cfg(test)]
+mod wayland_drop_tests;
+#[cfg(target_os = "macos")]
+mod vblank;
 pub mod window;
 pub mod window_modifiers;
 

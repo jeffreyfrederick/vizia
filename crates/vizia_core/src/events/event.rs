@@ -59,6 +59,13 @@ impl Event {
         self
     }
 
+    /// Sets when the event happened. By default this is when the event was created, which for
+    /// window events is when the event loop received them from the OS, not when they are handled.
+    pub fn time(mut self, time: Instant) -> Self {
+        self.meta.time = time;
+        self
+    }
+
     /// Sets the propagation to directly target the `entity`.
     pub fn direct(mut self, entity: Entity) -> Self {
         self.meta.propagation = Propagation::Direct;
@@ -169,6 +176,8 @@ pub struct EventMeta {
     pub propagation: Propagation,
     /// Determines whether the event should continue to be propagated.
     pub(crate) consumed: bool,
+    /// When the event happened: when it was created unless set with [`Event::time`].
+    pub(crate) time: Instant,
 }
 
 impl EventMeta {
@@ -185,6 +194,7 @@ impl Default for EventMeta {
             target: Entity::root(),
             propagation: Propagation::Up,
             consumed: false,
+            time: Instant::now(),
         }
     }
 }

@@ -413,15 +413,21 @@ impl View for ScrollView {
                 }
             }
 
-            WindowEvent::MouseScroll(x, y) => {
+            WindowEvent::MouseScroll(x, y) | WindowEvent::MouseScrollPixels(x, y) => {
                 cx.set_active(true);
+                // Pixels move the content by as many pixels; a line by `SCROLL_SENSITIVITY`.
+                let per_unit = if matches!(window_event, WindowEvent::MouseScrollPixels(..)) {
+                    1.0
+                } else {
+                    SCROLL_SENSITIVITY
+                };
                 let (x, y) = if cx.modifiers.shift() { (-*y, -*x) } else { (-*x, -*y) };
 
                 // What percentage of the negative space does this cross?
                 if x != 0.0 && self.inner_width.get() > self.container_width.get() {
                     let negative_space = self.inner_width.get() - self.container_width.get();
                     if negative_space != 0.0 {
-                        let logical_delta = x * SCROLL_SENSITIVITY / negative_space;
+                        let logical_delta = x * per_unit / negative_space;
                         cx.emit(ScrollEvent::ScrollX(logical_delta));
                     }
                     // Prevent event propagating to ancestor scrollviews.
@@ -430,7 +436,7 @@ impl View for ScrollView {
                 if y != 0.0 && self.inner_height.get() > self.container_height.get() {
                     let negative_space = self.inner_height.get() - self.container_height.get();
                     if negative_space != 0.0 {
-                        let logical_delta = y * SCROLL_SENSITIVITY / negative_space;
+                        let logical_delta = y * per_unit / negative_space;
                         cx.emit(ScrollEvent::ScrollY(logical_delta));
                     }
                     // Prevent event propagating to ancestor scrollviews.

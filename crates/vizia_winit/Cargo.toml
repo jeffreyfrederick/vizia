@@ -10,8 +10,8 @@ rust-version.workspace = true
 
 [features]
 default = ["accesskit"]
-x11 = ["winit/x11", "glutin/x11", "glutin-winit/x11"]
-wayland = ["winit/wayland", "winit/wayland-dlopen", "winit/wayland-csd-adwaita", "glutin-winit/wayland", "copypasta?/wayland"]
+x11 = ["winit/x11", "glutin/x11", "glutin-winit/x11", "dep:x11-dl"]
+wayland = ["winit/wayland", "winit/wayland-dlopen", "winit/wayland-csd-adwaita", "glutin-winit/wayland", "copypasta?/wayland", "dep:wayland-client", "dep:wayland-backend"]
 clipboard = ["copypasta"]
 accesskit = ["dep:accesskit_winit", "dep:accesskit"]
 
@@ -36,6 +36,13 @@ log.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys.workspace = true
+
+# When a press happened by the OS's own time, beside winit (src/press_time.rs). The same
+# versions winit 0.30 uses.
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+x11-dl = { version = "2.21", optional = true }
+wayland-client = { version = "0.31.10", optional = true }
+wayland-backend = { version = "0.3.10", features = ["client_system"], optional = true }
 
 [lints]
 workspace = true

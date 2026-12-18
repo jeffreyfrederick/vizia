@@ -13,6 +13,10 @@ use vizia_storage::LayoutParentIterator;
 use vizia_storage::ParentIterator;
 use vizia_storage::TreeIterator;
 
+/// How far (logical px, each way) a press may be from the first press of a series and still
+/// count as a double- or triple-click there (GTK allows 5 px, Windows 2 px each way).
+const DOUBLE_CLICK_SLOP: f32 = 4.0;
+
 /// Dispatches events to views and models.
 ///
 /// The [EventManager] is responsible for taking the events in the event queue in cx
@@ -51,10 +55,12 @@ impl EventManager {
 
             // Loop over the events in the event queue.
             'events: for event in self.event_queue.iter_mut() {
-                let keyboard_lock_root = keyboard_event_lock_root(cx, event);
+                // The move after a relayout: to where the pointer is now.
+                let mut relayout_move = false;
 
                 // Handle internal events.
                 event.take(|internal_event, _| match internal_event {
+                    InternalEvent::RelayoutMove => relayout_move = true,
                     InternalEvent::Redraw => cx.needs_redraw(Entity::root()),
                     InternalEvent::LoadImage { path, image, policy } => {
                         if let Some(image) = image.lock().unwrap().take() {
@@ -62,6 +68,16 @@ impl EventManager {
                         }
                     }
                 });
+
+                if relayout_move {
+                    *event =
+                        Event::new(WindowEvent::MouseMove(cx.mouse.cursor_x, cx.mouse.cursor_y))
+                            .target(Entity::root())
+                            .origin(Entity::root())
+                            .propagate(Propagation::Up);
+                }
+
+                let keyboard_lock_root = keyboard_event_lock_root(cx, event);
 
                 // Send events to any global listeners.
                 let mut global_listeners = vec![];
@@ -340,30 +356,38 @@ fn internal_state_updates(cx: &mut Context, window_event: &WindowEvent, meta: &m
                 );
             }
 
-            // track double/triple -click
-            let new_click_time = Instant::now();
-            let click_duration = new_click_time - cx.click_time;
+            // track double/triple -click, by when the clicks happened rather than when they are
+            // handled, so a busy frame between two quick clicks doesn't split them
+            let new_click_time = meta.time;
+            let click_duration = new_click_time.saturating_duration_since(cx.click_time);
             let new_click_pos = (cx.mouse.cursor_x, cx.mouse.cursor_y);
             let double_click_interval = cx.environment().double_click_interval;
-            if click_duration <= double_click_interval
-                && new_click_pos == cx.click_pos
+            // A hand moves a little between the presses (on Wayland, positions come in 1/256 px),
+            // so the presses count as one place within a few pixels of the series' first press.
+            let slop = DOUBLE_CLICK_SLOP * cx.scale_factor();
+            let near = (new_click_pos.0 - cx.click_pos.0).abs() <= slop
+                && (new_click_pos.1 - cx.click_pos.1).abs() <= slop;
+            if cx.clicks > 0
+                && click_duration <= double_click_interval
+                && near
                 && *button == cx.click_button
             {
-                if cx.clicks <= 2 {
-                    cx.clicks += 1;
-                    let event = if cx.clicks == 3 {
-                        WindowEvent::MouseTripleClick(*button)
-                    } else {
-                        WindowEvent::MouseDoubleClick(*button)
-                    };
-                    meta.consume();
-                    emit_direct_or_up(cx, event, cx.captured, cx.hovered, true);
-                }
+                // Double, triple, then double again: quick presses in one place are a series of
+                // double-clicks (a fourth press is the second double-click, not nothing).
+                let clicks = cx.clicks + 1;
+                let event = if clicks % 2 == 0 {
+                    WindowEvent::MouseDoubleClick(*button)
+                } else {
+                    WindowEvent::MouseTripleClick(*button)
+                };
+                cx.clicks = if clicks >= 4 { 2 } else { clicks };
+                meta.consume();
+                emit_direct_or_up(cx, event, cx.captured, cx.hovered, true);
             } else {
                 cx.clicks = 1;
+                cx.click_pos = new_click_pos;
             }
             cx.click_time = new_click_time;
-            cx.click_pos = new_click_pos;
             cx.click_button = *button;
             mutate_direct_or_up(meta, cx.captured, cx.hovered, true);
         }
@@ -413,7 +437,7 @@ fn internal_state_updates(cx: &mut Context, window_event: &WindowEvent, meta: &m
 
             mutate_direct_or_up(meta, cx.captured, cx.hovered, true);
         }
-        WindowEvent::MouseScroll(_, _) => {
+        WindowEvent::MouseScroll(_, _) | WindowEvent::MouseScrollPixels(_, _) => {
             meta.target = cx.hovered;
         }
         WindowEvent::KeyDown(code, _) => {

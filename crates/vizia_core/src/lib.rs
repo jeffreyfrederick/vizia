@@ -76,7 +76,7 @@ pub mod prelude {
     pub use super::animation::{Animation, AnimationBuilder, KeyframeBuilder};
     pub use super::context::{
         AccessContext, AccessNode, Context, ContextProxy, DataContext, DrawContext, EmitContext,
-        EventContext, ProxyEmitError, WindowState,
+        EventContext, FramePhase, FrameTimings, ProxyEmitError, WindowState,
     };
     pub use super::entity::Entity;
     pub use super::environment::{Environment, EnvironmentEvent, ThemeMode};
@@ -93,7 +93,7 @@ pub mod prelude {
     pub use super::util::{CSS, IntoCssStr};
     pub use super::view::{Handle, View};
     pub use super::views::*;
-    pub use super::window::{DropData, WindowEvent};
+    pub use super::window::{CursorImage, CursorImageError, DropData, WindowEvent};
     pub use accesskit::{Action, Live, Role};
     pub use skia_safe::Canvas;
     pub use vizia_id::GenerationalId;

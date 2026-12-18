@@ -5,6 +5,7 @@ mod access;
 pub mod backend;
 mod draw;
 mod event;
+mod frame_timings;
 mod proxy;
 mod resource;
 
@@ -31,6 +32,10 @@ use hashbrown::{HashMap, HashSet, hash_map::Entry};
 pub use access::*;
 pub use draw::*;
 pub use event::*;
+pub(crate) use frame_timings::FrameTimingState;
+pub use frame_timings::{
+    FRAME_SLOT_RATE_TOLERANCE, FramePhase, FrameTimings, frame_slot_rate, frame_slot_vblanks,
+};
 pub use proxy::*;
 pub use resource::*;
 
@@ -130,6 +135,8 @@ pub struct Context {
     pub ime_state: ImeState,
 
     pub(crate) drop_data: Option<DropData>,
+
+    pub(crate) frame_timings: FrameTimingState,
 }
 
 impl Default for Context {
@@ -214,6 +221,7 @@ impl Context {
             ime_state: Default::default(),
 
             drop_data: None,
+            frame_timings: FrameTimingState::default(),
         };
 
         result.tree.set_window(Entity::root(), true);
@@ -265,6 +273,23 @@ impl Context {
     /// Returns the scale factor of the display.
     pub fn scale_factor(&self) -> f32 {
         self.style.dpi_factor as f32
+    }
+
+    /// Returns per-phase timings of the most recently presented frame, as
+    /// reported by the windowing backend. All zero if the backend does not report them.
+    pub fn frame_timings(&self) -> FrameTimings {
+        self.frame_timings.last
+    }
+
+    /// Limits how many frames per second the backend presents. See
+    /// [`EventContext::set_max_frame_rate`].
+    pub fn set_max_frame_rate(&mut self, fps: Option<f64>) {
+        self.frame_timings.max_frame_rate = fps;
+    }
+
+    /// Refresh rate (Hz) of the display showing the window, if the backend reports it.
+    pub fn display_refresh_rate(&self) -> Option<f64> {
+        self.frame_timings.display_refresh_rate
     }
 
     /// Mark the application as needing to rerun the draw method
@@ -741,16 +766,15 @@ impl Context {
 
     /// Modifies the state of an existing timer with the provided `Timer` id.
     pub fn modify_timer(&mut self, timer: Timer, timer_function: impl Fn(&mut TimerState)) {
-        while let Some(next_timer_state) = self.running_timers.peek() {
-            if next_timer_state.id == timer {
-                let mut timer_state = self.running_timers.pop().unwrap();
-
-                (timer_function)(&mut timer_state);
-
-                self.running_timers.push(timer_state);
-
-                return;
+        // The running timers are a heap ordered by due time: the timer may be
+        // anywhere in it, and modifying it can change its place, so rebuild.
+        if self.running_timers.iter().any(|t| t.id == timer) {
+            let mut timers = std::mem::take(&mut self.running_timers).into_vec();
+            for timer_state in timers.iter_mut().filter(|t| t.id == timer) {
+                (timer_function)(timer_state);
             }
+            self.running_timers = timers.into();
+            return;
         }
 
         for pending_timer in self.timers.iter_mut() {
@@ -921,6 +945,10 @@ impl Context {
 
 pub(crate) enum InternalEvent {
     Redraw,
+    /// Find the view under the pointer again, after a relayout. Sent through the event proxy, so it
+    /// can be handled after newer window events: it becomes a pointer move to where the pointer is
+    /// when it is handled, not where it was when it was sent.
+    RelayoutMove,
     LoadImage { path: String, image: Mutex<Option<skia_safe::Image>>, policy: ImageRetentionPolicy },
 }
 
@@ -1199,5 +1227,30 @@ impl EmitContext for Context {
     fn cancel_scheduled(&mut self, handle: TimedEventHandle) {
         self.event_schedule =
             self.event_schedule.drain().filter(|item| item.ident != handle).collect();
+    }
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use super::*;
+
+    /// `modify_timer` / `query_timer` on a running timer that isn't the next
+    /// one due used to spin forever (they only looked at the heap's top).
+    #[test]
+    fn modify_and_query_a_timer_that_is_not_next_due() {
+        let cx = &mut Context::default();
+        let soon = cx.add_timer(Duration::from_millis(10), None, |_, _| {});
+        let later = cx.add_timer(Duration::from_millis(500), None, |_, _| {});
+        cx.start_timer(soon);
+        cx.start_timer(later);
+        cx.modify_timer(later, |t| {
+            t.set_interval(Duration::from_millis(4));
+        });
+        let mut ecx = EventContext::new(cx);
+        ecx.modify_timer(later, |t| {
+            t.set_interval(Duration::from_millis(5));
+        });
+        assert_eq!(ecx.query_timer(later, |t| t.interval), Some(Duration::from_millis(5)));
+        assert_eq!(ecx.query_timer(soon, |t| t.interval), Some(Duration::from_millis(10)));
     }
 }

@@ -124,6 +124,36 @@ impl BackendContext {
         &mut self.0
     }
 
+    /// Records the duration of one phase of the frame currently being produced.
+    /// Event, style and layout time accumulate until [`finish_frame`](Self::finish_frame).
+    pub fn record_frame_phase(&mut self, phase: FramePhase, duration: Duration) {
+        self.0.frame_timings.pending.add(phase, duration);
+    }
+
+    /// Marks the frame being produced as presented. Its timings become available
+    /// through `frame_timings()` on the contexts.
+    pub fn finish_frame(&mut self, presented_at: Instant) {
+        self.0.frame_timings.finish_frame(presented_at);
+    }
+
+    /// Minimum time between the starts of two frames requested by the app via
+    /// `set_max_frame_rate`, if any. Backends that pace frames should honour it.
+    pub fn min_frame_interval(&self) -> Option<Duration> {
+        self.0.frame_timings.min_frame_interval()
+    }
+
+    /// When the frame slots are locked to the display, every how many vblanks a
+    /// frame is due (see `frame_slot_vblanks`). Backends that can see the
+    /// display's vblank times may align the slots' phase to them.
+    pub fn frame_slot_vblanks(&self) -> Option<u32> {
+        self.0.frame_timings.frame_slot_vblanks()
+    }
+
+    /// Reports the refresh rate (Hz) of the display showing the window.
+    pub fn set_display_refresh_rate(&mut self, hz: Option<f64>) {
+        self.0.frame_timings.display_refresh_rate = hz;
+    }
+
     /// Calls the draw system.
     pub fn draw(
         &mut self,
@@ -254,8 +284,26 @@ impl BackendContext {
         );
     }
 
+    /// Like [`emit_window_event`](Self::emit_window_event), for an event that happened at `time`
+    /// (for example a press stamped with the OS's own event time through an [`EventClock`](crate::events::EventClock)),
+    /// rather than when the event loop received it.
+    pub fn emit_window_event_at<M: Send + Any>(
+        &mut self,
+        window_entity: Entity,
+        message: M,
+        time: web_time::Instant,
+    ) {
+        self.0.event_queue.push_back(
+            Event::new(message)
+                .target(window_entity)
+                .origin(window_entity)
+                .propagate(Propagation::Up)
+                .time(time),
+        );
+    }
+
     pub fn needs_refresh(&mut self, window_entity: Entity) {
-        self.0.cache.path.remove(window_entity);
+        self.0.cache.invalidate_path(window_entity);
         self.0.style.system_flags = SystemFlags::all();
         self.0.needs_redraw(window_entity);
         self.0.style.needs_restyle(window_entity);

@@ -36,6 +36,13 @@ pub enum WindowEvent {
     WindowMoved(WindowPosition),
     /// Emitted when a file is dragged and then dropped onto the window.
     Drop(DropData),
+    /// Emitted when a file dragged from the operating system enters the
+    /// window (once per file; the drop or `FileHoverCancelled` follows).
+    /// The platform gives no position while the drag goes on: poll the
+    /// cursor if a preview needs one.
+    FileHover(PathBuf),
+    /// Emitted when a file drag leaves the window without a drop.
+    FileHoverCancelled,
     /// Emitted when a mouse button is double clicked.
     MouseDoubleClick(MouseButton),
     /// Emitted when a mouse button is triple clicked
@@ -56,8 +63,12 @@ pub enum WindowEvent {
     },
     /// Emitted when the mouse cursor is moved
     MouseMove(f32, f32),
-    /// Emitted when the mouse scroll wheel is scrolled.
+    /// Emitted when the mouse scroll wheel is scrolled, in lines (one wheel notch is one line).
     MouseScroll(f32, f32),
+    /// Emitted when a precise device (a trackpad) scrolls, in physical pixels: the same space as
+    /// [`WindowEvent::MouseMove`], so content moved by this delta follows the fingers 1:1.
+    /// Sent instead of [`WindowEvent::MouseScroll`], never with it.
+    MouseScrollPixels(f32, f32),
     /// Emitted when the mouse cursor enters the bounding box of an entity.
     MouseOver,
     /// Emitted when the mouse cursor leaves the bounding box of an entity.
@@ -92,6 +103,9 @@ pub enum WindowEvent {
     ThemeChanged(ThemeMode),
     /// Sets the mouse cursor icon.
     SetCursor(CursorIcon),
+    /// Sets the mouse cursor to an image the app drew (see [`CursorImage`]). It stays until
+    /// the next `SetCursor` or `SetCursorImage`. Backends without custom cursors ignore it.
+    SetCursorImage(super::CursorImage),
     /// Grabs the mouse cursor, preventing it from leaving the window.
     GrabCursor(bool),
     /// Sets the (x,y) position of the mouse cursor in window coordinates.
@@ -118,6 +132,9 @@ pub enum WindowEvent {
     SetDecorations(bool),
     /// Sets whether the window remains on top of other windows.
     SetAlwaysOnTop(bool),
+    /// Sets the user scale factor, applied on top of the system's DPI scaling (1.0 = 100%).
+    /// Windows keep their logical size, so their physical size changes with the factor.
+    SetUserScaleFactor(f64),
     /// Emitted when mouse events have been captured.
     MouseCaptureEvent,
     /// Emitted when mouse events have been released.

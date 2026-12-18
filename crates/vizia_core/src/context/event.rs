@@ -22,7 +22,7 @@ use crate::text::TextContext;
 #[cfg(feature = "clipboard")]
 use copypasta::ClipboardProvider;
 
-use super::{LocalizationContext, ModelData};
+use super::{FrameTimingState, LocalizationContext, ModelData};
 
 type Views = HashMap<Entity, Box<dyn ViewHandler>>;
 type Models = HashMap<Entity, HashMap<TypeId, Box<dyn ModelData>>>;
@@ -87,6 +87,7 @@ pub struct EventContext<'a> {
     clipboard: &'a mut Box<dyn ClipboardProvider>,
     pub(crate) event_proxy: &'a mut Option<Box<dyn crate::context::EventProxy>>,
     pub(crate) drop_data: &'a mut Option<DropData>,
+    pub(crate) frame_timings: &'a mut FrameTimingState,
     pub windows: &'a mut HashMap<Entity, WindowState>,
 }
 
@@ -139,6 +140,7 @@ impl<'a> EventContext<'a> {
             clipboard: &mut cx.clipboard,
             event_proxy: &mut cx.event_proxy,
             drop_data: &mut cx.drop_data,
+            frame_timings: &mut cx.frame_timings,
             windows: &mut cx.windows,
         }
     }
@@ -172,6 +174,7 @@ impl<'a> EventContext<'a> {
             clipboard: &mut cx.clipboard,
             event_proxy: &mut cx.event_proxy,
             drop_data: &mut cx.drop_data,
+            frame_timings: &mut cx.frame_timings,
             windows: &mut cx.windows,
         }
     }
@@ -274,6 +277,34 @@ impl<'a> EventContext<'a> {
     /// Returns the scale factor.
     pub fn scale_factor(&self) -> f32 {
         self.style.dpi_factor as f32
+    }
+
+    /// Returns per-phase timings of the most recently presented frame, as
+    /// reported by the windowing backend. All zero if the backend does not report them.
+    pub fn frame_timings(&self) -> FrameTimings {
+        self.frame_timings.last
+    }
+
+    /// Limits how many frames per second the backend presents (`None`: no limit
+    /// beyond vsync). Redraws requested sooner are deferred, not dropped; frames
+    /// are scheduled at a fixed rate so the average matches the limit even when
+    /// it doesn't divide the display's refresh rate. When the display's rate is
+    /// (within 2%) a whole multiple of the limit, or below it, the schedule locks
+    /// to that rate instead (59.951 Hz for a 60 limit on a "60 Hz" display), see
+    /// [`frame_slot_rate`](crate::context::frame_slot_rate). Backends that don't
+    /// support it ignore it.
+    pub fn set_max_frame_rate(&mut self, fps: Option<f64>) {
+        self.frame_timings.max_frame_rate = fps;
+    }
+
+    /// The frame-rate limit set with [`set_max_frame_rate`](Self::set_max_frame_rate).
+    pub fn max_frame_rate(&self) -> Option<f64> {
+        self.frame_timings.max_frame_rate
+    }
+
+    /// Refresh rate (Hz) of the display showing the window, if the backend reports it.
+    pub fn display_refresh_rate(&self) -> Option<f64> {
+        self.frame_timings.display_refresh_rate
     }
 
     /// Converts logical points to physical pixels.
@@ -1272,16 +1303,15 @@ impl<'a> EventContext<'a> {
 
     /// Modifies the state of an existing timer with the provided `Timer` id.
     pub fn modify_timer(&mut self, timer: Timer, timer_function: impl Fn(&mut TimerState)) {
-        while let Some(next_timer_state) = self.running_timers.peek() {
-            if next_timer_state.id == timer {
-                let mut timer_state = self.running_timers.pop().unwrap();
-
-                (timer_function)(&mut timer_state);
-
-                self.running_timers.push(timer_state);
-
-                return;
+        // The running timers are a heap ordered by due time: the timer may be
+        // anywhere in it, and modifying it can change its place, so rebuild.
+        if self.running_timers.iter().any(|t| t.id == timer) {
+            let mut timers = std::mem::take(&mut *self.running_timers).into_vec();
+            for timer_state in timers.iter_mut().filter(|t| t.id == timer) {
+                (timer_function)(timer_state);
             }
+            *self.running_timers = timers.into();
+            return;
         }
 
         for pending_timer in self.timers.iter_mut() {
@@ -1296,16 +1326,8 @@ impl<'a> EventContext<'a> {
         timer: Timer,
         timer_function: impl Fn(&TimerState) -> T,
     ) -> Option<T> {
-        while let Some(next_timer_state) = self.running_timers.peek() {
-            if next_timer_state.id == timer {
-                let timer_state = self.running_timers.pop().unwrap();
-
-                let t = (timer_function)(&timer_state);
-
-                self.running_timers.push(timer_state);
-
-                return Some(t);
-            }
+        if let Some(timer_state) = self.running_timers.iter().find(|t| t.id == timer) {
+            return Some((timer_function)(timer_state));
         }
 
         for pending_timer in self.timers.iter() {

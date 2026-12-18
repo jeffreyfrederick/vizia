@@ -25,7 +25,7 @@ use glutin::{
     context::{ContextApi, ContextAttributesBuilder},
     display::GetGlDisplay,
     prelude::*,
-    surface::{SurfaceAttributesBuilder, WindowSurface},
+    surface::{SurfaceAttributesBuilder, SwapInterval, WindowSurface},
 };
 
 use skia_safe::{
@@ -37,6 +37,7 @@ use skia_safe::{
 };
 
 use vizia_core::prelude::*;
+use vizia_core::window::CursorImageCache;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorGrabMode, CursorIcon, CustomCursor, WindowAttributes, WindowLevel};
 use winit::{dpi::*, window::WindowId};
@@ -68,6 +69,7 @@ impl WinState {
         entity: Entity,
         #[allow(unused_mut)] mut window_attributes: WindowAttributes,
         #[allow(unused_variables)] owner: Option<Arc<winit::window::Window>>,
+        vsync: bool,
     ) -> Result<Self, Box<dyn Error>> {
         #[cfg(target_os = "windows")]
         let (window, gl_config) = {
@@ -138,11 +140,16 @@ impl WinState {
 
         let gl_context = not_current_gl_context.make_current(&gl_surface).unwrap();
 
-        // if window_description.vsync {
-        //     gl_surface
-        //         .set_swap_interval(&gl_context, SwapInterval::Wait(NonZeroU32::new(1).unwrap()))
-        //         .expect("Failed to set vsync");
-        // }
+        // Apply the requested swap interval explicitly rather than relying on the
+        // driver default (which users can override, e.g. in the NVIDIA control panel).
+        let interval = if vsync {
+            SwapInterval::Wait(NonZeroU32::new(1).unwrap())
+        } else {
+            SwapInterval::DontWait
+        };
+        if let Err(err) = gl_surface.set_swap_interval(&gl_context, interval) {
+            log::warn!("Failed to set swap interval ({interval:?}): {err}");
+        }
 
         // Build skia renderer
         gl::load_with(|s| {
@@ -187,6 +194,9 @@ impl WinState {
             .new_surface_with_dimensions((inner_size.width as i32, inner_size.height as i32))
             .unwrap();
 
+        #[cfg(target_os = "macos")]
+        pin_srgb_color_space(&window);
+
         // Build our window
         Ok(WinState {
             entity,
@@ -209,8 +219,17 @@ impl WinState {
         &self.window
     }
 
+    /// Makes this window's GL context current, unless it already is.
+    ///
+    /// Each window owns its context and only ever binds it to its own surface,
+    /// so "context is current" implies the right surface is bound. Skipping the
+    /// redundant `wglMakeCurrent` matters: some drivers (e.g. NVIDIA with
+    /// threaded optimization) synchronize with their worker thread on every
+    /// make-current call and spin-wait until a pending swap has been presented.
     pub fn make_current(&mut self) {
-        self.gl_context.make_current(&self.gl_surface).unwrap();
+        if !self.gl_context.is_current() {
+            self.gl_context.make_current(&self.gl_surface).unwrap();
+        }
     }
 
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
@@ -252,9 +271,13 @@ impl WinState {
         );
     }
 
-    pub fn swap_buffers(&mut self) {
+    /// Flushes Skia's GPU work and presents. Returns the time spent in each step.
+    pub fn swap_buffers(&mut self) -> (Duration, Duration) {
+        let start = Instant::now();
         self.gr_context.flush_and_submit();
+        let flushed = Instant::now();
         self.gl_surface.swap_buffers(&self.gl_context).expect("Failed to swap buffers");
+        (flushed - start, flushed.elapsed())
     }
 }
 
@@ -351,17 +374,51 @@ pub fn create_surface(
 
 type WindowCallback = Option<Box<dyn Fn(&mut EventContext)>>;
 
+/// macOS: a `WindowEvent::Redraw` is pending; `Application::about_to_wait` requests the
+/// redraw within the frame-rate limit's slots and clears it.
+#[cfg(target_os = "macos")]
+pub(crate) static REDRAW_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A window was given a `CursorImage` it hasn't built yet. Building a platform cursor needs
+/// the event loop, so `Application::build_cursor_images` builds it after the event pass.
+pub(crate) static CURSOR_IMAGE_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub struct Window {
     pub window: Option<Arc<winit::window::Window>>,
     pub on_close: WindowCallback,
     pub on_create: WindowCallback,
     pub should_close: bool,
     pub(crate) custom_cursors: Arc<HashMap<CursorIcon, CustomCursor>>,
+    /// macOS: the cursor last set, so a repeat of it is skipped (see `SetCursor`).
+    #[cfg(target_os = "macos")]
+    pub(crate) last_cursor: Option<vizia_core::prelude::CursorIcon>,
+    /// macOS: the cursor image last set, so a repeat of it is skipped (see `SetCursorImage`).
+    #[cfg(target_os = "macos")]
+    pub(crate) last_image: Option<CursorImage>,
+    /// The platform cursors built from the app's `CursorImage`s.
+    pub(crate) cursor_images: CursorImageCache<CustomCursor>,
+    /// An image set before its platform cursor was built (see `CURSOR_IMAGE_PENDING`).
+    pub(crate) pending_image: Option<CursorImage>,
 }
 
 impl Window {
     fn window(&self) -> &winit::window::Window {
         self.window.as_ref().unwrap()
+    }
+
+    /// Builds the platform cursor for the image set last, if it wasn't built yet, and shows it.
+    pub(crate) fn build_pending_image(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(image) = self.pending_image.take() else { return };
+        let Some(window) = self.window.clone() else { return };
+        let cursor = self.cursor_images.get_or_build(&image, |image| {
+            let (x, y) = image.hotspot();
+            let source = CustomCursor::from_rgba(image.rgba(), image.width(), image.height(), x, y)
+                .expect("checked by CursorImage::from_rgba");
+            event_loop.create_custom_cursor(source)
+        });
+        window.set_cursor(cursor.clone());
+        window.set_cursor_visible(true);
     }
 
     pub fn new(cx: &mut Context, content: impl 'static + Fn(&mut Context)) -> Handle<Self> {
@@ -371,6 +428,12 @@ impl Window {
             on_create: None,
             should_close: false,
             custom_cursors: Default::default(),
+            #[cfg(target_os = "macos")]
+            last_cursor: None,
+            #[cfg(target_os = "macos")]
+            last_image: None,
+            cursor_images: Default::default(),
+            pending_image: None,
         }
         .build(cx, |cx| {
             cx.windows.insert(
@@ -398,6 +461,12 @@ impl Window {
             on_create: None,
             should_close: false,
             custom_cursors: Default::default(),
+            #[cfg(target_os = "macos")]
+            last_cursor: None,
+            #[cfg(target_os = "macos")]
+            last_image: None,
+            cursor_images: Default::default(),
+            pending_image: None,
         }
         .build(cx, |cx| {
             let parent_window = cx.parent_window();
@@ -421,6 +490,22 @@ impl Window {
         .anchor_target(AnchorTarget::Window)
         .lock_focus_to_within()
     }
+}
+
+/// The user scale factor requested for the application (see `WindowEvent::SetUserScaleFactor`).
+///
+/// The context has a single scale factor shared by all windows, so the main window's
+/// `user_scale_factor` applies to every window.
+pub(crate) fn user_scale_factor(cx: &EventContext) -> f64 {
+    cx.windows
+        .get(&Entity::root())
+        .map_or(1.0, |window_state| window_state.window_description.user_scale_factor)
+}
+
+/// Converts a size in vizia's logical units (which include the user scale factor) to a winit
+/// size, whose logical units only include the system's DPI scaling.
+pub(crate) fn scaled_size(size: WindowSize, user_scale_factor: f64) -> LogicalSize<f64> {
+    LogicalSize::new(size.width as f64 * user_scale_factor, size.height as f64 * user_scale_factor)
 }
 
 impl View for Window {
@@ -449,6 +534,21 @@ impl View for Window {
             }
 
             WindowEvent::SetCursor(cursor) => {
+                // macOS: winit builds a new NSCursor on every call, and some (move, cell)
+                // are read from PDF and plist files each time; a view that sets its cursor
+                // on every mouse move during a drag spent ~16% of a core in that
+                // (ChipDAW's Overview drag). The window keeps the cursor it was given, so
+                // repeating it changes nothing: skip it.
+                #[cfg(target_os = "macos")]
+                {
+                    if self.last_cursor == Some(*cursor) {
+                        return;
+                    }
+                    self.last_cursor = Some(*cursor);
+                    self.last_image = None;
+                }
+                // A cursor set now replaces an image not built yet.
+                self.pending_image = None;
                 let Some(icon) = cursor_icon_to_cursor_icon(*cursor) else {
                     self.window().set_cursor_visible(false);
                     return;
@@ -463,6 +563,25 @@ impl View for Window {
                 self.window().set_cursor_visible(true);
             }
 
+            WindowEvent::SetCursorImage(image) => {
+                #[cfg(target_os = "macos")]
+                {
+                    if self.last_image.as_ref() == Some(image) {
+                        return;
+                    }
+                    self.last_image = Some(image.clone());
+                    self.last_cursor = None;
+                }
+                if let Some(cursor) = self.cursor_images.get(image) {
+                    self.pending_image = None;
+                    self.window().set_cursor(cursor.clone());
+                    self.window().set_cursor_visible(true);
+                } else {
+                    self.pending_image = Some(image.clone());
+                    CURSOR_IMAGE_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+
             WindowEvent::SetTitle(title) => {
                 if let Some(window_state) = cx.windows.get_mut(&cx.current()) {
                     window_state.window_description.title = title.clone();
@@ -474,17 +593,39 @@ impl View for Window {
             }
 
             WindowEvent::SetSize(size) => {
-                let _ = self.window().request_inner_size(LogicalSize::new(size.width, size.height));
+                let user_scale_factor = user_scale_factor(cx);
+                let _ = self.window().request_inner_size(scaled_size(*size, user_scale_factor));
             }
 
+            // The min/max sizes are stored so that they can be reapplied when the user scale
+            // factor changes.
             WindowEvent::SetMinSize(size) => {
+                if let Some(window_state) = cx.windows.get_mut(&cx.current()) {
+                    window_state.window_description.min_inner_size = *size;
+                }
+                let user_scale_factor = user_scale_factor(cx);
                 self.window()
-                    .set_min_inner_size(size.map(|size| LogicalSize::new(size.width, size.height)));
+                    .set_min_inner_size(size.map(|size| scaled_size(size, user_scale_factor)));
             }
 
             WindowEvent::SetMaxSize(size) => {
+                if let Some(window_state) = cx.windows.get_mut(&cx.current()) {
+                    window_state.window_description.max_inner_size = *size;
+                }
+                let user_scale_factor = user_scale_factor(cx);
                 self.window()
-                    .set_max_inner_size(size.map(|size| LogicalSize::new(size.width, size.height)));
+                    .set_max_inner_size(size.map(|size| scaled_size(size, user_scale_factor)));
+            }
+
+            // Only records the requested factor; the application applies it to every window
+            // after the event queue has been flushed.
+            WindowEvent::SetUserScaleFactor(factor) => {
+                if factor.is_finite() && *factor > 0.0 {
+                    if let Some(window_state) = cx.windows.get_mut(&Entity::root()) {
+                        window_state.window_description.user_scale_factor = *factor;
+                    }
+                }
+                meta.consume();
             }
 
             WindowEvent::SetPosition(pos) => {
@@ -539,6 +680,15 @@ impl View for Window {
             }
 
             WindowEvent::Redraw => {
+                // macOS: hand the request to `about_to_wait`, which asks for it within
+                // the frame-rate limit's slots like every other redraw. Asking the
+                // window directly bypassed the limit: `Handle::modify` emits this
+                // event, so a binding that modifies a view on every mouse move (a
+                // drag) presented a frame per event, ~125 fps under a 60 fps cap on a
+                // 320 Hz display. Elsewhere a vsync'd swap paces the frames anyway.
+                #[cfg(target_os = "macos")]
+                REDRAW_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
+                #[cfg(not(target_os = "macos"))]
                 self.window().request_redraw();
             }
 
@@ -785,5 +935,54 @@ impl WindowModifiers for Handle<'_, Window> {
         }
 
         self
+    }
+}
+
+/// Tags the window's backing store as sRGB, the space Skia renders in.
+///
+/// Otherwise AppKit tags the window with the colour space of the display it is
+/// on. After the window moved to a display with a different profile, the
+/// window server colour-matched some frames for the old display and some for
+/// the new one, so the whole window flickered between two tints (measured on
+/// macOS 26 / M1: 38-67 whole-window flips per 20 s at 60 fps, ~975 uncapped;
+/// 0 with this; a resize on the new display also cleared it). Pinning sRGB also
+/// makes colours consistent across displays (on a wide-gamut display they are
+/// now converted instead of shown slightly oversaturated).
+///
+/// `[[view window] setColorSpace:[NSColorSpace sRGBColorSpace]]` through the
+/// Objective-C runtime, so no new dependency.
+#[cfg(target_os = "macos")]
+fn pin_srgb_color_space(window: &winit::window::Window) {
+    use std::ffi::{c_char, c_void};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    #[link(name = "objc", kind = "dylib")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {}
+
+    let Ok(handle) = window.window_handle() else { return };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    // SAFETY: AppKit calls on the main thread (windows are created there),
+    // with objc_msgSend cast to each method's exact signature.
+    unsafe {
+        let send0: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let send1: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let view = h.ns_view.as_ptr();
+        let ns_window = send0(view, sel_registerName(c"window".as_ptr()));
+        let class = objc_getClass(c"NSColorSpace".as_ptr());
+        if ns_window.is_null() || class.is_null() {
+            return;
+        }
+        let srgb = send0(class, sel_registerName(c"sRGBColorSpace".as_ptr()));
+        if !srgb.is_null() {
+            send1(ns_window, sel_registerName(c"setColorSpace:".as_ptr()), srgb);
+        }
     }
 }
